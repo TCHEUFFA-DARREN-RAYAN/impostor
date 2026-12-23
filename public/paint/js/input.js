@@ -1,8 +1,9 @@
 // Steering. Headings are radians: 0 = right, π/2 = down.
 //
-// Touch (main control): put a finger anywhere and draw. Your avatar turns
-// towards the direction your finger is moving, so drawing a circle, a curve
-// or a zigzag with your finger makes your avatar draw the same kind of shape.
+// Touch (main control): a joystick that appears wherever the thumb lands.
+// Push it a little in the direction you want to go and hold; slide around to
+// turn. If the thumb travels further than the stick's reach, the stick's base
+// follows it, so a change of direction never needs more than a small move.
 // A mouse drag works the same way. Arrow keys / WASD (two at once for
 // diagonals) also work on a computer.
 
@@ -13,7 +14,8 @@ const KEYS = {
   ArrowLeft: [-1, 0], KeyA: [-1, 0],
 };
 
-const DRAG_PX = 8; // finger travel needed to read a direction
+export const STICK_REACH = 42; // px the thumb can be from the base before the base follows
+const DEAD_ZONE = 6; // px of travel before a direction is read
 
 export function setupInput(surface, { enabled, onSteer, onTouch = () => {} }) {
   const held = new Set();
@@ -41,43 +43,43 @@ export function setupInput(surface, { enabled, onSteer, onTouch = () => {} }) {
   });
   window.addEventListener('blur', () => held.clear());
 
-  // Each time the finger has travelled DRAG_PX, steer along that last bit of
-  // movement and start measuring again from there.
-  let active = null;
+  let stick = null; // { id, bx, by }: pointer and where the base sits
   surface.addEventListener('pointerdown', (e) => {
-    if (!enabled() || active || e.button > 0) return;
+    if (!enabled() || stick || e.button > 0) return;
     if (e.target.closest('button, a, input')) return;
-    active = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    stick = { id: e.pointerId, bx: e.clientX, by: e.clientY };
     try {
       surface.setPointerCapture(e.pointerId);
     } catch {
       /* not supported */
     }
-    onTouch({ type: 'down', x: e.clientX, y: e.clientY });
+    onTouch({ type: 'down', bx: stick.bx, by: stick.by, x: e.clientX, y: e.clientY });
   });
 
   surface.addEventListener('pointermove', (e) => {
-    if (!active || e.pointerId !== active.id) return;
+    if (!stick || e.pointerId !== stick.id) return;
     if (!enabled()) {
       release(e);
       return;
     }
     e.preventDefault();
-    const dx = e.clientX - active.x;
-    const dy = e.clientY - active.y;
-    let angle = null;
-    if (Math.hypot(dx, dy) >= DRAG_PX) {
-      angle = Math.atan2(dy, dx);
-      onSteer(angle);
-      active.x = e.clientX;
-      active.y = e.clientY;
+    let dx = e.clientX - stick.bx;
+    let dy = e.clientY - stick.by;
+    const dist = Math.hypot(dx, dy);
+    if (dist > STICK_REACH) {
+      // The base trails behind the thumb.
+      stick.bx = e.clientX - (dx / dist) * STICK_REACH;
+      stick.by = e.clientY - (dy / dist) * STICK_REACH;
+      dx = e.clientX - stick.bx;
+      dy = e.clientY - stick.by;
     }
-    onTouch({ type: 'move', x: e.clientX, y: e.clientY, angle });
+    if (dist >= DEAD_ZONE) onSteer(Math.atan2(dy, dx));
+    onTouch({ type: 'move', bx: stick.bx, by: stick.by, x: e.clientX, y: e.clientY });
   });
 
   const release = (e) => {
-    if (!active || e.pointerId !== active.id) return;
-    active = null;
+    if (!stick || e.pointerId !== stick.id) return;
+    stick = null;
     onTouch({ type: 'up' });
   };
   surface.addEventListener('pointerup', release);

@@ -6,6 +6,8 @@ import { buildShape } from './shapes.js';
 
 const VIEW_CELLS = 46; // cells visible across the shorter side of the screen while playing
 const GRID_STEP = 6; // floor guide lines, so movement is easy to read
+const MAX_LEAD_STEPS = 6; // how far past the server's latest state an avatar may be shown
+const FIX_MS = 80; // corrections from the server are blended in over about this long
 
 /** Shortest signed difference from angle a to angle b. */
 function angleDiff(a, b) {
@@ -29,11 +31,11 @@ export class ArenaView {
     this.meNum = null;
     this.theme = themeOf('classic');
     this.tickMs = 50;
-    this.lastTickAt = 0;
     this.lineWidth = 3;
     this.lands = new Map(); // num -> smooth shape of that player's land
     this.landDirty = new Set();
     this.floor = null;
+    this.grid = null;
     this.flashes = [];
     this.particles = [];
     this.overview = false; // true: show the whole field instead of following
@@ -41,6 +43,18 @@ export class ArenaView {
     this.miniDirty = true;
     this.miniAt = 0;
     this.layout = { dpr: 1, W: 0, H: 0 };
+
+    // Timing and movement, so avatars can be shown where they are right now
+    // instead of where the last message from the server left them.
+    this.sim = { speed: 1, turnRate: 0.36 }; // how avatars move each tick (from the server)
+    this.period = 50; // measured time between ticks
+    this.clock = 0; // smoothed arrival time of the latest tick
+    this.arrivals = []; // recent ticks: [number, arrival time]
+    this.lastTickAt = 0;
+    this.stepping = false; // the server is moving the avatars (not during the countdown)
+    this.rtt = 40; // round trip to the server, ms
+    this.inputs = []; // my steering as sent: [time, heading]
+    this.frameAt = 0;
   }
 
   // ── Sync ──────────────────────────────────────────────────────────────
@@ -50,6 +64,7 @@ export class ArenaView {
     this.h = full.h;
     this.open = full.open;
     this.lineWidth = full.lineWidth || 3;
+    this.sim = { speed: full.speed || 1, turnRate: full.turnRate || 0.36 };
     this.owner = new Uint8Array(full.owner);
     this.blocked = new Uint8Array(full.blocked);
     this.tick = full.n;
@@ -57,12 +72,13 @@ export class ArenaView {
     for (const row of full.p) {
       const p = this.avatar(row[0]);
       this.applyRow(p, row, true);
-      p.points = row[7].map(([x, y]) => [x, y]); // centre of the line drawn so far
+      p.points = (row[8] || []).map(([x, y]) => [x, y]); // centre of the line drawn so far
       if (p.points.length) p.points.push([p.x, p.y]);
     }
     this.scratch = new Uint8Array(this.w * this.h);
     for (let i = 0; i < this.blocked.length; i++) this.scratch[i] = this.blocked[i] ? 0 : 1;
     this.floor = buildShape(this.w, this.h, this.scratch);
+    this.grid = this.buildGrid();
     this.lands.clear();
     this.landDirty.clear();
     for (const o of this.owner) if (o) this.landDirty.add(o);
@@ -73,36 +89,44 @@ export class ArenaView {
     this.particles = [];
     this.cam.snap = true;
     this.ready = true;
-    this.lastTickAt = performance.now();
+    const now = performance.now();
+    this.period = this.tickMs;
+    this.clock = now;
+    this.lastTickAt = now;
+    this.arrivals = [];
+    this.stepping = false;
+    this.inputs = [];
     this.resize(true);
   }
 
   avatar(num) {
     let p = this.players.get(num);
     if (!p) {
-      p = { num, x: 0, y: 0, px: 0, py: 0, a: 0, pa: 0, alive: false, cells: 0, points: [] };
+      // x, y, a: latest state from the server. px, py: the one before.
+      // ta: heading the server is turning it towards. fx, fy, fa: correction being blended in.
+      p = { num, x: 0, y: 0, px: 0, py: 0, a: 0, ta: 0, alive: false, cells: 0, points: [], fx: 0, fy: 0, fa: 0 };
       this.players.set(num, p);
     }
     return p;
   }
 
-  /** Row: [num, x·100, y·100, heading·1000, alive, cells, line cells]. */
+  /** Row: [num, x·100, y·100, heading·1000, alive, cells, line cells, wanted heading·1000]. */
   applyRow(p, row, snap) {
     const x = row[1] / 100;
     const y = row[2] / 100;
     const wasAlive = p.alive;
     p.px = snap ? x : p.x;
     p.py = snap ? y : p.y;
-    p.pa = snap ? row[3] / 1000 : p.a;
     p.x = x;
     p.y = y;
     p.a = row[3] / 1000;
+    p.ta = row[7] == null ? p.a : row[7] / 1000;
     p.alive = Boolean(row[4]);
     p.cells = row[5];
     if (!wasAlive || Math.hypot(p.x - p.px, p.y - p.py) > 2) {
       p.px = x;
       p.py = y;
-      p.pa = p.a;
+      p.fx = p.fy = p.fa = 0;
     }
   }
 
@@ -115,6 +139,14 @@ export class ArenaView {
       return [];
     }
     const advanced = t.n === this.tick + 1;
+    const now = performance.now();
+
+    // Remember where every avatar is being shown, so the new state can be
+    // blended in instead of making it jump.
+    const before = new Map();
+    if (advanced) {
+      for (const p of this.players.values()) if (p.alive) before.set(p.num, this.project(p, now));
+    }
 
     // Land changes come as runs: [start, length, owner, ...].
     const r = t.r;
@@ -130,7 +162,6 @@ export class ArenaView {
     }
     if (r.length) this.miniDirty = true;
 
-    const now = performance.now();
     for (const e of t.e) {
       if (e.type === 'capture' && e.gained > 0) this.flashes.push({ num: e.num, t: now });
       else if (e.type === 'death') this.burst(e.x, e.y, this.looks.get(e.num)?.color);
@@ -151,8 +182,106 @@ export class ArenaView {
     for (const num of [...this.players.keys()]) if (!seen.has(num)) this.players.delete(num);
 
     this.tick = t.n;
-    if (advanced) this.lastTickAt = now;
+    if (advanced) this.tickArrived(t.n, now);
+    this.stepping = advanced;
+
+    for (const [num, was] of before) {
+      const p = this.players.get(num);
+      if (!p || !p.alive) continue;
+      const is = this.project(p, now);
+      p.fx += was.x - is.x;
+      p.fy += was.y - is.y;
+      p.fa += angleDiff(is.a, was.a);
+      if (Math.hypot(p.fx, p.fy) > 6) p.fx = p.fy = p.fa = 0; // far too far off: just show the truth
+    }
     return t.e;
+  }
+
+  /**
+   * Keeps a steady clock for the ticks. They leave the server evenly but
+   * arrive unevenly (Wi-Fi, busy phones), so their arrival times are smoothed
+   * and the real time between ticks is measured instead of assumed.
+   */
+  tickArrived(n, now) {
+    const a = this.arrivals;
+    if (now - this.lastTickAt > this.period * 6) a.length = 0; // after a stall, measure afresh
+    a.push([n, now]);
+    while (a.length > 2 && now - a[0][1] > 2000) a.shift();
+    const first = a[0];
+    if (now - first[1] >= 400 && n > first[0]) {
+      const measured = (now - first[1]) / (n - first[0]);
+      this.period = Math.max(this.tickMs * 0.8, Math.min(this.tickMs * 1.6, measured));
+    }
+    this.clock += this.period;
+    const late = now - this.clock;
+    if (Math.abs(late) > this.period * 2.5) this.clock = now;
+    else this.clock += late * 0.12;
+    this.lastTickAt = now;
+  }
+
+  /** Round trip to the server in ms (measured by the app). */
+  setRtt(ms) {
+    const clean = Math.max(0, Math.min(400, ms));
+    this.rtt = this.rttMeasured ? this.rtt + (clean - this.rtt) * 0.3 : clean;
+    this.rttMeasured = true;
+  }
+
+  /** Called whenever a new heading is sent to the server. */
+  steered(angle, now = performance.now()) {
+    const me = this.me();
+    const was = me && me.alive && this.stepping ? this.project(me, now) : null;
+    this.inputs.push([now, angle]);
+    while (this.inputs.length > 1 && now - this.inputs[0][0] > 2000) this.inputs.shift();
+    if (was) {
+      // Ease into the new course instead of jumping (it matters on slow connections).
+      const is = this.project(me, now);
+      me.fx += was.x - is.x;
+      me.fy += was.y - is.y;
+      me.fa += angleDiff(is.a, was.a);
+    }
+  }
+
+  /** The heading the server will be turning my avatar towards at `time`. */
+  steeringAt(time, fallback) {
+    let target = fallback;
+    for (const [sentAt, angle] of this.inputs) if (sentAt + this.rtt < time) target = angle;
+    return target;
+  }
+
+  /**
+   * Where avatar p is right now. The server moves every avatar the same way
+   * each tick (turn towards the wanted heading, then one step forward), so
+   * its latest state can be played forward: for everyone up to the present,
+   * and for my own avatar a little further, to where it will be when what I
+   * am steering now reaches the server. That is why my avatar answers at once.
+   */
+  project(p, now) {
+    const out = { x: p.x, y: p.y, a: p.a, lead: null };
+    if (!this.stepping) return out;
+    const mine = p.num === this.meNum;
+    const steps = Math.min(MAX_LEAD_STEPS, (now + (mine ? this.rtt : 0) - this.clock) / this.period);
+    if (!(steps > 0)) return out;
+    const { speed, turnRate } = this.sim;
+    const whole = Math.ceil(steps);
+    let { x, y, a } = p;
+    let px = x;
+    let py = y;
+    let pa = a;
+    for (let j = 1; j <= whole; j++) {
+      px = x;
+      py = y;
+      pa = a;
+      const target = mine ? this.steeringAt(this.clock + j * this.period, p.ta) : p.ta;
+      a += Math.max(-turnRate, Math.min(turnRate, angleDiff(a, target)));
+      x += Math.cos(a) * speed;
+      y += Math.sin(a) * speed;
+      if (j < whole) (out.lead || (out.lead = [])).push([x, y]);
+    }
+    const frac = steps - (whole - 1);
+    out.x = px + (x - px) * frac;
+    out.y = py + (y - py) * frac;
+    out.a = pa + angleDiff(pa, a) * frac;
+    return out;
   }
 
   /** Player looks and the field theme, from the room state. */
@@ -212,6 +341,38 @@ export class ArenaView {
     this.landDirty.clear();
   }
 
+  /** Floor guide lines, cut to the playable cells once per field. */
+  buildGrid() {
+    const { w, h, blocked } = this;
+    const open = (x, y) => x >= 0 && y >= 0 && x < w && y < h && !blocked[y * w + x];
+    const path = new Path2D();
+    for (let x = GRID_STEP; x < w; x += GRID_STEP) {
+      let start = -1;
+      for (let y = 0; y <= h; y++) {
+        const ok = y < h && open(x - 1, y) && open(x, y);
+        if (ok && start < 0) start = y;
+        else if (!ok && start >= 0) {
+          path.moveTo(x, start);
+          path.lineTo(x, y);
+          start = -1;
+        }
+      }
+    }
+    for (let y = GRID_STEP; y < h; y += GRID_STEP) {
+      let start = -1;
+      for (let x = 0; x <= w; x++) {
+        const ok = x < w && open(x, y - 1) && open(x, y);
+        if (ok && start < 0) start = x;
+        else if (!ok && start >= 0) {
+          path.moveTo(start, y);
+          path.lineTo(x, y);
+          start = -1;
+        }
+      }
+    }
+    return path;
+  }
+
   // ── Effects ───────────────────────────────────────────────────────────
 
   burst(x, y, colorIndex) {
@@ -236,19 +397,32 @@ export class ArenaView {
     if (!this.ready) return;
     this.rebuildLands();
 
-    const f = Math.max(0, Math.min(1, (now - this.lastTickAt) / this.tickMs));
-    const headX = (p) => p.px + (p.x - p.px) * f;
-    const headY = (p) => p.py + (p.y - p.py) * f;
-    const headAngle = (p) => p.pa + angleDiff(p.pa, p.a) * f;
+    // Where every avatar is shown this frame.
+    const fade = Math.exp(-Math.min(100, now - this.frameAt) / FIX_MS);
+    this.frameAt = now;
+    const shown = new Map();
+    for (const p of this.players.values()) {
+      if (!p.alive) continue;
+      p.fx *= fade;
+      p.fy *= fade;
+      p.fa *= fade;
+      const s = this.project(p, now);
+      s.x += p.fx;
+      s.y += p.fy;
+      s.a += p.fa;
+      shown.set(p.num, s);
+    }
+    this.shown = shown; // (kept for tests and debugging)
 
     // Camera: follow my avatar while I play, show the whole field otherwise.
     const me = this.me();
-    const follow = Boolean(me && me.alive && !this.overview);
+    const mine = me && me.alive && !this.overview ? shown.get(me.num) : null;
+    const follow = Boolean(mine);
     const cam = this.cam;
     const playZoom = Math.max(8 * dpr, Math.min(18 * dpr, Math.min(W, H) / VIEW_CELLS));
     const fitZoom = Math.min((W - 24 * dpr) / this.w, (H - 24 * dpr) / this.h);
-    const tx = follow ? headX(me) : this.w / 2;
-    const ty = follow ? headY(me) : this.h / 2;
+    const tx = follow ? mine.x : this.w / 2;
+    const ty = follow ? mine.y : this.h / 2;
     const tz = follow ? playZoom : fitZoom;
     const k = cam.snap ? 1 : 1 - Math.exp(-(now - cam.at) / 160);
     cam.at = now;
@@ -271,25 +445,9 @@ export class ArenaView {
     if (this.floor) {
       ctx.fillStyle = this.theme.bg;
       ctx.fill(this.floor.fill);
-      const x0 = Math.max(0, Math.floor((cam.x - W / 2 / z) / GRID_STEP) * GRID_STEP);
-      const x1 = Math.min(this.w, cam.x + W / 2 / z);
-      const y0 = Math.max(0, Math.floor((cam.y - H / 2 / z) / GRID_STEP) * GRID_STEP);
-      const y1 = Math.min(this.h, cam.y + H / 2 / z);
-      ctx.save();
-      ctx.clip(this.floor.fill);
-      ctx.beginPath();
-      for (let x = x0; x <= x1; x += GRID_STEP) {
-        ctx.moveTo(x, y0);
-        ctx.lineTo(x, y1);
-      }
-      for (let y = y0; y <= y1; y += GRID_STEP) {
-        ctx.moveTo(x0, y);
-        ctx.lineTo(x1, y);
-      }
       ctx.strokeStyle = this.theme.bg2;
       ctx.lineWidth = Math.max(0.14, (1.5 * dpr) / z);
-      ctx.stroke();
-      ctx.restore();
+      ctx.stroke(this.grid);
       ctx.strokeStyle = this.theme.glow;
       ctx.lineWidth = Math.max(0.6, (2 * dpr) / z);
       ctx.stroke(this.floor.edge);
@@ -318,12 +476,14 @@ export class ArenaView {
 
     // Lines: as wide as the avatar, see-through so the land below shows.
     for (const p of this.players.values()) {
-      if (!p.alive || p.points.length < 2) continue;
+      const s = shown.get(p.num);
+      if (!s || !p.points.length) continue;
       const pal = this.colorOfNum(p.num);
       ctx.beginPath();
       ctx.moveTo(p.points[0][0], p.points[0][1]);
-      for (let i = 1; i < p.points.length - 1; i++) ctx.lineTo(p.points[i][0], p.points[i][1]);
-      ctx.lineTo(headX(p), headY(p));
+      for (let i = 1; i < p.points.length; i++) ctx.lineTo(p.points[i][0], p.points[i][1]);
+      if (s.lead) for (const q of s.lead) ctx.lineTo(q[0] + p.fx, q[1] + p.fy);
+      ctx.lineTo(s.x, s.y);
       ctx.globalAlpha = 0.6;
       ctx.strokeStyle = pal.fill;
       ctx.lineWidth = this.lineWidth;
@@ -343,11 +503,12 @@ export class ArenaView {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     for (const p of alive) {
-      const hx = headX(p);
-      const hy = headY(p);
+      const s = shown.get(p.num);
+      const hx = s.x;
+      const hy = s.y;
       const look = this.looks.get(p.num) || { icon: 'blob', color: -1, name: '?' };
-      const mine = p.num === this.meNum;
-      if (mine && !follow) {
+      const isMe = p.num === this.meNum;
+      if (isMe && !follow) {
         // In the overview, ring my avatar so I can find it.
         ctx.beginPath();
         ctx.arc(hx, hy, r * (1.5 + 0.15 * Math.sin(now / 160)), 0, Math.PI * 2);
@@ -355,8 +516,8 @@ export class ArenaView {
         ctx.lineWidth = (2 * dpr) / z;
         ctx.stroke();
       }
-      drawIcon(ctx, look.icon, hx, hy, r, look.color, headAngle(p));
-      if (!mine || !follow) {
+      drawIcon(ctx, look.icon, hx, hy, r, look.color, s.a);
+      if (!isMe || !follow) {
         ctx.lineWidth = font * 0.22;
         ctx.strokeStyle = 'rgba(8,10,31,0.85)';
         ctx.strokeText(look.name, hx, hy - r * 1.3);

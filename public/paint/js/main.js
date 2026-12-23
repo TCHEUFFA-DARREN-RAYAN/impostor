@@ -36,7 +36,10 @@ const savePrefs = () => store.write(localStorage, PREFS_KEY, prefs);
 
 // ── State ──────────────────────────────────────────────────────────────────
 
-const socket = io('/paint', { reconnectionDelay: 500, reconnectionDelayMax: 4000 });
+// WebSocket first: the default (HTTP polling, then an upgrade) adds delay to the first seconds.
+const socket = io('/paint', { transports: ['websocket', 'polling'], reconnectionDelay: 500, reconnectionDelayMax: 4000 });
+// Testing aid: /paint/?lag=150 pretends the connection has 150 ms of delay.
+const LAG = Math.max(0, Math.min(1000, Number(new URLSearchParams(location.search).get('lag')) || 0));
 const state = {
   session: store.read(sessionStorage, SESSION_KEY),
   meta: null,
@@ -462,13 +465,20 @@ function updateHud(force = false) {
   }
 
   renderLeaderboard(standings, meNum);
+  checkSteer();
 }
 
+let leaderboardKey = '';
 function renderLeaderboard(standings, meNum) {
   const lb = $('leaderboard');
   const shown = standings.slice(0, 5);
   const mine = standings.find((s) => s.num === meNum);
   if (mine && !shown.includes(mine)) shown.push(mine);
+  lb.hidden = !standings.length || state.meta.phase === 'results';
+  // Only touch the page when something in the list changed.
+  const key = JSON.stringify(shown.map((s) => [s.num, standings.indexOf(s), s.alive, s.percent.toFixed(1), lookOf(s.num)?.name, lookOf(s.num)?.color, s.num === meNum]));
+  if (key === leaderboardKey) return;
+  leaderboardKey = key;
   lb.replaceChildren(
     ...shown.map((s) => {
       const look = lookOf(s.num);
@@ -567,14 +577,16 @@ setupInput($('screen-game'), {
   onTouch: showTouch,
 });
 
-// Sends the wanted heading at most every STEER_MS (always ending with the latest).
-const STEER_MS = 40;
+// Sends the wanted heading right away, then at most every STEER_MS (always
+// ending with the latest).
+const STEER_MS = 25;
 const steering = { sent: null, at: 0, pending: null, timer: null };
 function steer(angle) {
   steering.pending = angle;
   if (steering.timer) return;
-  const wait = Math.max(0, STEER_MS - (performance.now() - steering.at));
-  steering.timer = setTimeout(flushSteer, wait);
+  const wait = STEER_MS - (performance.now() - steering.at);
+  if (wait <= 0) flushSteer();
+  else steering.timer = setTimeout(flushSteer, wait);
 }
 function flushSteer() {
   steering.timer = null;
@@ -582,34 +594,49 @@ function flushSteer() {
   if (angle == null) return;
   steering.pending = null;
   if (steering.sent != null && Math.abs(angle - steering.sent) < 0.02) return;
+  sendSteer(angle);
+}
+function sendSteer(angle) {
   steering.sent = angle;
   steering.at = performance.now();
-  socket.emit('steer', Math.round(angle * 1000) / 1000);
+  view.steered(angle, steering.at); // my avatar starts turning on screen at once
+  const value = Math.round(angle * 1000) / 1000;
+  if (LAG) setTimeout(() => socket.emit('steer', value), LAG / 2);
+  else socket.emit('steer', value);
+}
+// If the server never got the last heading (dropped on a bad connection), send it again.
+function checkSteer() {
+  const me = view.me();
+  if (!me || !me.alive || !view.stepping || steering.sent == null) return;
+  if (performance.now() - steering.at < 400 + LAG) return;
+  const gap = me.ta - steering.sent;
+  if (Math.abs(Math.atan2(Math.sin(gap), Math.cos(gap))) > 0.05) sendSteer(steering.sent);
 }
 
-// A ring under the finger with an arrow for the direction being steered.
-const toDeg = (angle) => (angle * 180) / Math.PI + 90; // the arrow points up at 0deg
-function showTouch({ type, x, y, angle }) {
+// How long a message takes to reach the server and come back.
+function measureDelay() {
+  if (state.screen !== 'game' || !socket.connected) return;
+  const t0 = performance.now();
+  socket.timeout(3000).emit('rtt', (err) => {
+    if (!err) view.setRtt(performance.now() - t0 + LAG);
+  });
+}
+setInterval(measureDelay, 2000);
+
+// The joystick under the thumb: a base ring and a knob.
+function showTouch({ type, bx, by, x, y }) {
   const ring = $('touch-ring');
-  const arrow = $('touch-arrow');
   if (type === 'up') {
     ring.hidden = true;
     return;
   }
   ring.hidden = false;
-  ring.style.transform = `translate(${x}px, ${y}px)`;
-  if (type === 'down') {
-    const me = view.me();
-    arrow.classList.toggle('is-idle', !me);
-    if (me) arrow.style.setProperty('--rot', `${toDeg(me.a)}deg`);
-  } else if (angle != null) {
-    arrow.classList.remove('is-idle');
-    arrow.style.setProperty('--rot', `${toDeg(angle)}deg`);
-  }
+  ring.style.transform = `translate(${bx}px, ${by}px)`;
+  $('touch-knob').style.transform = `translate(${x - bx}px, ${y - by}px)`;
 }
 
 $('countdown-hint').textContent = isTouchDevice()
-  ? '👆 Draw with your finger to steer'
+  ? '👆 Hold your thumb down and push it the way you want to go'
   : 'Arrow keys / WASD, or drag with the mouse';
 
 // ── Socket ─────────────────────────────────────────────────────────────────
@@ -660,12 +687,15 @@ socket.on('room', (m) => {
 socket.on('arena', (full) => {
   if (state.meta) view.setLooks(state.meta.players, myId(), state.meta.field, state.meta.tickMs);
   view.load(full);
+  steering.sent = null; // a new round starts from the spawn heading
+  measureDelay();
 });
 
-socket.on('t', (t) => {
+function onTick(t) {
   const events = view.applyTick(t);
   if (events.length) handleEvents(events);
-});
+}
+socket.on('t', (t) => (LAG ? setTimeout(onTick, LAG / 2, t) : onTick(t)));
 
 socket.on('room:closed', ({ reason } = {}) => exitRoom(reason || 'The room was closed.'));
 socket.on('room:kicked', ({ reason } = {}) => exitRoom(reason || 'You were removed from the room.'));

@@ -637,9 +637,13 @@ class Arena {
 
   // ── Snapshots ───────────────────────────────────────────────────────────
 
-  /** [num, x·100, y·100, heading·1000, alive, cells, line cells] */
+  /**
+   * [num, x·100, y·100, heading·1000, alive, cells, line cells, wanted heading·1000].
+   * The wanted heading lets clients play the movement forward between ticks.
+   */
   static row(p) {
-    return [p.num, Math.round(p.x * 100), Math.round(p.y * 100), Math.round(p.a * 1000), p.alive ? 1 : 0, p.cells, p.trail.length];
+    const wanted = p.ta == null ? p.a : p.ta;
+    return [p.num, Math.round(p.x * 100), Math.round(p.y * 100), Math.round(p.a * 1000), p.alive ? 1 : 0, p.cells, p.trail.length, Math.round(wanted * 1000)];
   }
 
   /**
@@ -676,6 +680,8 @@ class Arena {
       n: this.tick,
       open: this.openCells,
       lineWidth: this.trailRadius * 2,
+      speed: this.speed,
+      turnRate: this.turnRate,
       owner: Buffer.from(this.owner),
       blocked: Buffer.from(this.blocked),
       p: [...this.players.values()].map((p) => [...Arena.row(p), p.pts]),

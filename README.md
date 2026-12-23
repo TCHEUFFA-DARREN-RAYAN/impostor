@@ -18,7 +18,7 @@ Built with Node.js, Express and Socket.io. No database, no build step.
 
 A real-time territory game for groups. Everyone steers an avatar on one shared field.
 
-- Draw with your finger anywhere on the screen: your icon turns the way your finger moves (free direction, so any shape works). Leave your land to draw a line and come back to claim the shape plus everything inside it.
+- Steer with your thumb: touch anywhere and a joystick appears; push it a little the way you want to go and hold, slide around to turn (free direction, so any shape works). Leave your land to draw a line and come back to claim the shape plus everything inside it.
 - The screen follows your avatar up close; a minimap in the corner shows the whole field and everyone on it. Your line is as wide as your avatar, and closing a shape around someone else's land takes it from them.
 - To knock someone out, close a loop around them, or drive through their trail and then get back to your own land to close your shape (they are safe if they get home first). Cutting a trail while you stand on your own land knocks them out at once. Crossing your own trail is harmless; the walls knock you out.
 - Knocked-out players watch until the round ends. The round ends when time runs out or one player is left. The survivor with the most land wins.

@@ -19,6 +19,7 @@ const GAME = 'paint';
  *   room:switch { game }                     host: take the group to another game
  * Fire-and-forget:
  *   steer <radians>                          heading wanted: 0 right, π/2 down
+ *   rtt (ack)                                answered at once: clients measure their delay
  *
  * Server → client:
  *   room     PaintRoom#meta          after every room change
@@ -341,15 +342,33 @@ function attachPaint(io, { config = defaultConfig, party = null } = {}) {
       if (p && p.socketId === socket.id) room.steer(p, angle);
     });
 
+    socket.on('rtt', (ack) => {
+      if (typeof ack === 'function' && allowSteer()) ack();
+    });
+
     socket.on('disconnect', () => unbind(socket));
   });
 
   // ── Game loop ─────────────────────────────────────────────────────────────
 
-  const loop = setInterval(() => {
+  // Ticks must be evenly spaced, or movement stutters on every screen and the
+  // game runs slow. Plain timers are too coarse for that on some systems
+  // (Windows stretches a 50 ms interval to about 62 ms), so while a round is
+  // running the loop sleeps until shortly before the next tick and then polls.
+  const COARSE_MS = process.platform === 'win32' ? 17 : 3;
+  let stopped = false;
+  let roundRunning = false;
+  let loopTimer = null;
+  let loopImmediate = null;
+  let nextTickAt = performance.now() + config.TICK_MS;
+
+  /** Advances every room that is in a round. Returns whether there was one. */
+  function tickRooms() {
     const now = Date.now();
+    let any = false;
     for (const room of rooms.values()) {
       if (!room.inRound) continue;
+      any = true;
       try {
         const out = room.update(now);
         if (out.tick) nsp.to(room.code).emit('t', out.tick);
@@ -358,8 +377,27 @@ function attachPaint(io, { config = defaultConfig, party = null } = {}) {
         log.error(`Paint room ${room.code} tick failed:`, err);
       }
     }
-  }, config.TICK_MS);
-  loop.unref?.();
+    return any;
+  }
+
+  function loop() {
+    if (stopped) return;
+    const now = performance.now();
+    if (now >= nextTickAt) {
+      roundRunning = tickRooms();
+      nextTickAt += config.TICK_MS;
+      if (now >= nextTickAt) nextTickAt = now + config.TICK_MS; // fell behind: don't race to catch up
+    }
+    const wait = nextTickAt - performance.now();
+    if (!roundRunning || wait > COARSE_MS) {
+      loopTimer = setTimeout(loop, roundRunning ? wait - COARSE_MS : wait);
+      loopTimer.unref?.();
+    } else {
+      // Not unref()ed: Node only keeps polling without sleeping for immediates that count.
+      loopImmediate = setImmediate(loop);
+    }
+  }
+  loop();
 
   // ── Housekeeping: host handover and abandoned rooms ───────────────────────
 
@@ -388,7 +426,9 @@ function attachPaint(io, { config = defaultConfig, party = null } = {}) {
     rooms,
     stats: () => ({ rooms: rooms.size }),
     close() {
-      clearInterval(loop);
+      stopped = true;
+      clearTimeout(loopTimer);
+      clearImmediate(loopImmediate);
       clearInterval(housekeeping);
     },
   };
