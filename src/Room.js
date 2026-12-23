@@ -39,6 +39,15 @@ class Room {
     this.lastActivityAt = this.createdAt;
     this.emptySince = null;
     this.hostGraceTimer = null;
+    this.parked = false; // true while the group is away playing another game
+  }
+
+  /** Back to the lobby (scores are kept). Used when a group returns from another game. */
+  toLobby() {
+    this.phase = PHASE.LOBBY;
+    this.round = null;
+    this.results = null;
+    for (const p of this.players) p.turnOrder = null;
   }
 
   touch() {

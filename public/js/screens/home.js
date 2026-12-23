@@ -3,6 +3,7 @@ import { $, show } from '../dom.js';
 import { openDialog, closeDialog, setupDialog, withBusy } from '../ui.js';
 import { prefs, session } from '../storage.js';
 import { sounds } from '../sounds.js';
+import { moveTo } from '../party.js';
 
 const cleanCode = (value) => value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 
@@ -92,6 +93,12 @@ export function init(app) {
     if (!res) return;
     if (!res.ok) {
       setError('join-error', res.error);
+      return;
+    }
+    if (res.moved) {
+      // The group with this code is playing another game right now: go there.
+      prefs.name = name;
+      moveTo(res.moved.game, res.moved.session);
       return;
     }
     onJoined(app, res, name);

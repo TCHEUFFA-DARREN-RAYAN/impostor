@@ -1,7 +1,9 @@
 'use strict';
 
 const defaultConfig = require('./config');
-const { GameError, cleanName, cleanRoomCode, createRateLimiter, log } = require('./utils');
+const { GameError, cleanName, cleanRoomCode, createRateLimiter, sameName, log } = require('./utils');
+
+const GAME = 'impostor';
 
 /**
  * Socket.io protocol.
@@ -17,9 +19,13 @@ const { GameError, cleanName, cleanRoomCode, createRateLimiter, log } = require(
  *   room:kicked      { reason }      you were removed by the host
  *   game:over        { standings }   host ended the game (room is deleted)
  *   session:replaced                 this seat was opened on another tab/device
+ *   party:move       { game, session } the host switched game: follow the group
+ *
+ * room:join and room:resume can also answer { ok: true, moved: { game, session } }
+ * when the group with that room code is playing another game right now.
  *   notice           { type, message }
  */
-function attachRealtime(io, manager, { config = defaultConfig } = {}) {
+function attachRealtime(io, manager, { config = defaultConfig, party = null } = {}) {
   const queued = new Set();
 
   const socketOf = (player) => (player && player.socketId ? io.sockets.sockets.get(player.socketId) : null);
@@ -104,8 +110,71 @@ function attachRealtime(io, manager, { config = defaultConfig } = {}) {
     if (!room || !player || player.socketId !== socket.id) return;
 
     room.detach(player);
-    if (room.isHost(player)) startHostGrace(room);
+    if (room.isHost(player) && !room.parked) startHostGrace(room);
     broadcast(room);
+  }
+
+  /** Finds or creates the seat for `name`. A seat in use can only be taken with `reclaim`. */
+  function claimSeat(room, name, { socket = null, reclaim = false } = {}) {
+    let player = room.findByName(name);
+    if (player) {
+      // Same name as an existing seat: only allowed to take back a seat whose
+      // owner is disconnected (e.g. they lost their tab).
+      if (player.socketId && !reclaim && !(socket && player.socketId === socket.id)) {
+        throw new GameError('That name is already taken in this room.', 'NAME_TAKEN');
+      }
+      room.rotateToken(player);
+    } else {
+      player = room.addPlayer(name);
+    }
+    return player;
+  }
+
+  /** If the group with this code is playing another game right now, seats `name` there. */
+  function follow(code, name, opts) {
+    const game = party && party.liveElsewhere(GAME, code);
+    return game ? { game, session: party.seat(game, code, name, opts) } : null;
+  }
+
+  // Other games use this to bring a group here, or to send a late arrival after it.
+  if (party) {
+    party.register(GAME, {
+      has: (code) => Boolean(manager.get(code)),
+      live: (code) => Boolean(manager.get(code)) && !manager.get(code).parked,
+      open(code, roster) {
+        if (roster.length > config.MAX_PLAYERS_PER_ROOM) {
+          throw new GameError(`Impostor takes at most ${config.MAX_PLAYERS_PER_ROOM} players.`, 'ROOM_FULL');
+        }
+        const room = manager.get(code) || manager.create(code);
+        room.toLobby();
+        // Seats of people who left the group while it was away are dropped.
+        for (const p of [...room.players]) {
+          if (!roster.some((r) => sameName(r.name, p.name))) room.removePlayer(p.id);
+        }
+        const sessions = roster.map((r) => {
+          const player = room.findByName(r.name) || room.addPlayer(r.name);
+          room.rotateToken(player);
+          if (r.isHost) room.hostId = player.id;
+          return sessionOf(room, player);
+        });
+        room.parked = false;
+        room.emptySince = Date.now(); // expires like any empty room if nobody arrives
+        room.touch();
+        startHostGrace(room);
+        return sessions;
+      },
+      seat(code, name, opts) {
+        const room = manager.get(code);
+        if (!room || room.parked) throw new GameError('Room not found. Check the code and try again.', 'ROOM_NOT_FOUND');
+        const player = claimSeat(room, cleanName(name, config.NAME_MAX_LENGTH), opts);
+        broadcast(room);
+        return sessionOf(room, player);
+      },
+      drop(code) {
+        const room = manager.get(code);
+        if (room && room.parked) manager.delete(code);
+      },
+    });
   }
 
   io.on('connection', (socket) => {
@@ -164,19 +233,14 @@ function attachRealtime(io, manager, { config = defaultConfig } = {}) {
       if (!cleaned) throw new GameError('Enter your name.', 'BAD_INPUT');
 
       const room = manager.get(code);
-      if (!room) throw new GameError('Room not found. Check the code and try again.', 'ROOM_NOT_FOUND');
-
-      let player = room.findByName(cleaned);
-      if (player) {
-        // Same name as an existing seat: only allowed to take back a seat whose
-        // owner is disconnected (e.g. they lost their tab).
-        if (player.socketId && player.socketId !== socket.id) {
-          throw new GameError('That name is already taken in this room.', 'NAME_TAKEN');
-        }
-        room.rotateToken(player);
-      } else {
-        player = room.addPlayer(cleaned);
+      if (!room || room.parked) {
+        const moved = follow(code, cleaned); // the group is playing another game
+        if (moved) return { moved };
+        if (!room) throw new GameError('Room not found. Check the code and try again.', 'ROOM_NOT_FOUND');
+        room.parked = false;
       }
+
+      const player = claimSeat(room, cleaned, { socket });
 
       bind(socket, room, player);
       broadcast(room);
@@ -187,9 +251,35 @@ function attachRealtime(io, manager, { config = defaultConfig } = {}) {
       const room = manager.get(cleanRoomCode(roomCode));
       const player = room && room.findByToken(token);
       if (!room || !player) throw new GameError('That game is no longer available.', 'SESSION_INVALID');
+      if (room.parked) {
+        const moved = follow(room.code, player.name, { reclaim: true });
+        if (moved) return { moved };
+        room.parked = false;
+      }
       bind(socket, room, player);
       broadcast(room);
       return { session: sessionOf(room, player) };
+    });
+
+    // The host takes the whole group to another game. This room is parked
+    // (seats and scores kept) until the group comes back.
+    on('room:switch', ({ game }) => {
+      const { room, player } = member();
+      room.assertHost(player);
+      if (room.phase === 'playing') throw new GameError('Finish the round first.', 'WRONG_PHASE');
+      if (!party || game === GAME || !party.has(game)) throw new GameError('That game is not available.', 'BAD_INPUT');
+
+      const people = [...room.players];
+      const sessions = party.open(game, room.code, people.map((p) => ({ name: p.name, isHost: room.isHost(p) })));
+      room.parked = true;
+      clearTimeout(room.hostGraceTimer);
+      room.hostGraceTimer = null;
+      people.forEach((p, i) => {
+        const s = socketOf(p);
+        if (s) s.emit('party:move', { game, session: sessions[i] });
+      });
+      log.info(`Room ${room.code}: group moved to ${game}`);
+      return {};
     });
 
     on('room:leave', () => {

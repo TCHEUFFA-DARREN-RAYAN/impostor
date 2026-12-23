@@ -1,11 +1,13 @@
 // Round results: verdict, the two words, votes, impostor reveal, scores.
 import { $, h, show, setText, renderList } from '../dom.js';
 import { avatar, updateAvatar, confirmAction } from '../ui.js';
+import { switchGame } from './lobby.js';
 
 let renderedKey = null;
 
 export function init(app) {
   $('btn-new-round').addEventListener('click', (e) => app.act(e.currentTarget, 'round:new'));
+  $('btn-switch-game-results').addEventListener('click', (e) => switchGame(app, e.currentTarget, 'paint'));
   $('btn-end-game').addEventListener('click', async (e) => {
     const ok = await confirmAction({ title: 'End game?', message: 'Show final scores?', confirmText: 'End game', danger: true });
     if (ok) app.act(e.currentTarget, 'game:end');

@@ -43,6 +43,10 @@
       <!-- ══════════ HOME ══════════ -->
       <section id="screen-home" class="screen screen-center active" aria-labelledby="home-title">
         <div class="card hero">
+          <nav class="game-tabs" aria-label="Choose a game">
+            <a class="game-tab is-current" href="/" aria-current="page"><span aria-hidden="true">🕵️</span> Impostor</a>
+            <a class="game-tab" href="/paint/"><span aria-hidden="true">🎨</span> Color Grab</a>
+          </nav>
           <div class="hero-logo" aria-hidden="true">🕵️</div>
           <h1 id="home-title" class="hero-title">IMPOSTOR</h1>
           <p class="hero-subtitle">Find the impostor among the crew</p>
@@ -90,6 +94,7 @@
             </div>
             <button id="btn-start" class="btn btn-green btn-lg btn-block" type="button">Start game</button>
             <p id="lobby-start-hint" class="hint"></p>
+            <button id="btn-switch-game" class="btn btn-ghost btn-block btn-switch-game" type="button">🎨 Switch to Color Grab</button>
           </div>
 
           <div id="lobby-guest" class="panel panel-waiting" hidden>
@@ -209,6 +214,7 @@
 
           <div id="results-host" class="stack" hidden>
             <button id="btn-new-round" class="btn btn-blue btn-lg btn-block" type="button">New round</button>
+            <button id="btn-switch-game-results" class="btn btn-ghost btn-lg btn-block" type="button">🎨 Switch to Color Grab</button>
             <button id="btn-end-game" class="btn btn-red btn-lg btn-block" type="button">End game</button>
           </div>
           <div id="results-guest" class="panel panel-waiting" hidden>

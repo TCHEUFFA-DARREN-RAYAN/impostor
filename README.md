@@ -14,6 +14,30 @@ Built with Node.js, Express and Socket.io. No database, no build step.
 6. **Scoring:** if an impostor is among the most-voted players, every crewmate gets +1. Otherwise every impostor gets +1.
 7. The host can deal a **new word**, start a **new round**, or **end the game** to show the podium.
 
+## 🎨 Color Grab (second game, at `/paint/`)
+
+A real-time territory game for groups. Everyone steers an avatar on one shared field.
+
+- Draw with your finger anywhere on the screen: your icon turns the way your finger moves (free direction, so any shape works). Leave your land to draw a line and come back to claim the shape plus everything inside it.
+- The screen follows your avatar up close; a minimap in the corner shows the whole field and everyone on it. Your line is as wide as your avatar, and closing a shape around someone else's land takes it from them.
+- To knock someone out, close a loop around them, or drive through their trail and then get back to your own land to close your shape (they are safe if they get home first). Cutting a trail while you stand on your own land knocks them out at once. Crossing your own trail is harmless; the walls knock you out.
+- Knocked-out players watch until the round ends. The round ends when time runs out or one player is left. The survivor with the most land wins.
+- Pick your icon (12 shapes) and colour in the lobby. The host picks the field (Classic, Moon, Donut, Diamond, Cross or Random), the round length (or "No limit": no timer, the last one standing wins) and can add bots.
+- On a computer: drag with the mouse, or arrow keys / WASD (two at once for diagonals).
+
+Open http://localhost:3000/paint/ (the Impostor home page links to it). Code lives in `src/paint/` (server, rules in `Arena.js`) and `public/paint/` (client).
+
+## One room, both games
+
+The home screen of each game has a game picker (Impostor / Color Grab). Room codes are shared between the games:
+
+- In the lobby (and on the Impostor results screen) the host can tap **Switch to …**: everyone in the room moves to the other game with the same room code, and the host stays host.
+- Scores and wins of the game you left are kept and are there again when the group switches back.
+- Someone who joins with the room code on either game is sent to the game the group is playing right now.
+- The room is over when the game the group is in closes (in Impostor: the host leaves or ends the game).
+
+Server side this is `src/party.js`; each game registers a small adapter in its `realtime.js`.
+
 ## Run locally
 
 ```bash

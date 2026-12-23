@@ -1,6 +1,7 @@
 // Lobby: room code, host settings, player list.
 import { $, h, show, setText, renderList } from '../dom.js';
 import { avatar, updateAvatar, confirmAction, copyText, toast } from '../ui.js';
+import { GAMES } from '../party.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -14,6 +15,17 @@ function flashLabel(button, text) {
   button._flash = setTimeout(() => {
     button.textContent = original;
   }, 1800);
+}
+
+/** Host: take everyone in the room to another game (same code, same people). */
+export async function switchGame(app, button, game) {
+  if (!app.game) return;
+  const ok = await confirmAction({
+    title: `Switch to ${GAMES[game].name}?`,
+    message: 'Everyone in this room moves with you. Scores here are kept for when you come back.',
+    confirmText: 'Switch',
+  });
+  if (ok) app.act(button, 'room:switch', { game });
 }
 
 export function init(app) {
@@ -54,6 +66,7 @@ export function init(app) {
 
   $('btn-start').addEventListener('click', (e) => app.act(e.currentTarget, 'game:start'));
   $('btn-leave-lobby').addEventListener('click', () => app.leave());
+  $('btn-switch-game').addEventListener('click', (e) => switchGame(app, e.currentTarget, 'paint'));
 
   $('lobby-players').addEventListener('click', async (e) => {
     const button = e.target.closest('.btn-kick');

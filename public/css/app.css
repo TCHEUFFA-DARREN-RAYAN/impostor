@@ -480,6 +480,12 @@ button { -webkit-user-select: none; user-select: none; touch-action: manipulatio
   border-radius: 8px;
 }
 .howto summary::-webkit-details-marker { display: none; }
+/* Game picker on the home screen, and the host's "switch game" button. */
+.game-tabs { display: flex; gap: 4px; padding: 4px; margin: -18px 0 24px; border-radius: 14px; background: rgba(0, 0, 0, 0.28); }
+.game-tab { flex: 1; padding: 10px 6px; border-radius: 10px; text-align: center; text-decoration: none; font-size: 0.9rem; font-weight: 800; color: var(--text-dim); white-space: nowrap; }
+.game-tab:hover { color: var(--text); }
+.game-tab.is-current { background: rgba(255, 255, 255, 0.13); color: var(--text); }
+.btn-switch-game { margin-top: 12px; }
 .howto summary::after { content: ' ▾'; }
 .howto[open] summary::after { content: ' ▴'; }
 .howto ol { margin: 12px 0 0 20px; color: var(--text-dim); font-size: 0.92rem; line-height: 1.5; }

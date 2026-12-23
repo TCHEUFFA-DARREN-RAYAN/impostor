@@ -5,6 +5,7 @@ import { createNet } from './net.js';
 import { session, revealed } from './storage.js';
 import { sounds } from './sounds.js';
 import { startStarfield } from './starfield.js';
+import { moveTo, justArrived, forgetRoom } from './party.js';
 import { toast, setupConfirm, closeAllDialogs, confirmAction, vibrate, confetti, withBusy, copyText } from './ui.js';
 import * as home from './screens/home.js';
 import * as lobby from './screens/lobby.js';
@@ -155,6 +156,8 @@ function applyState(next) {
 
 /** Back to the home screen, forgetting the room. */
 function exitRoom(reason) {
+  const saved = session.load();
+  forgetRoom(saved && saved.roomCode);
   session.clear();
   app.game = null;
   closeAllDialogs();
@@ -176,8 +179,13 @@ async function resume() {
   renderChrome();
   const res = await app.net.request('room:resume', { roomCode: saved.roomCode, token: saved.token });
   app.resuming = false;
+  if (res.ok && res.moved) {
+    moveTo(res.moved.game, res.moved.session); // the group is playing another game right now
+    return;
+  }
   if (res.ok) {
     session.save(res.session);
+    if (justArrived('impostor')) toast("You're now playing Impostor — same room, same team.", 'info', 4000);
   } else if (res.code === 'SESSION_INVALID') {
     exitRoom(res.error);
     home.openInviteIfAny(app);
@@ -202,8 +210,10 @@ function bindNet() {
   net.on('room:closed', (d) => exitRoom((d && d.reason) || 'The room was closed.'));
   net.on('room:kicked', (d) => exitRoom((d && d.reason) || 'You were removed from the room.'));
   net.on('session:replaced', () => exitRoom('This game was opened in another tab or device.'));
+  net.on('party:move', (d) => d && moveTo(d.game, d.session)); // the host switched game
   net.on('game:over', (d) => {
     const youId = app.game ? app.game.you.id : null;
+    forgetRoom(app.game && app.game.roomCode);
     session.clear();
     app.game = null;
     app.gameOver = { standings: (d && d.standings) || [], youId };

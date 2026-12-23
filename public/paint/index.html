@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#080a1f">
+  <meta name="description" content="Color Grab — a multiplayer territory game. Draw loops, grab land, cut your friends' trails.">
+  <title>COLOR GRAB</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎨</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="paint.css">
+</head>
+<body data-screen="home">
+  <div id="banner" class="banner" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="banner-text">Reconnecting…</span></div>
+
+  <!-- ══════════ HOME ══════════ -->
+  <section id="screen-home" class="screen screen-center active" aria-labelledby="home-title">
+    <div class="card hero">
+      <nav class="game-tabs" aria-label="Choose a game">
+        <a class="game-tab" href="/"><span aria-hidden="true">🕵️</span> Impostor</a>
+        <a class="game-tab is-current" href="/paint/" aria-current="page"><span aria-hidden="true">🎨</span> Color Grab</a>
+      </nav>
+      <div class="logo" aria-hidden="true">
+        <span style="--c:#ff4d6d"></span><span style="--c:#4dabff"></span><span style="--c:#ffd43b"></span><span style="--c:#51cf66"></span>
+      </div>
+      <h1 id="home-title" class="title">COLOR GRAB</h1>
+      <p class="subtitle">Draw loops. Grab land. Cut trails.</p>
+
+      <label class="field">
+        <span>Your name</span>
+        <input id="input-name" type="text" maxlength="20" autocomplete="nickname" placeholder="e.g. Sam" enterkeyhint="done">
+      </label>
+
+      <div class="stack">
+        <button id="btn-create" class="btn btn-blue btn-lg" type="button">Create room</button>
+        <div class="join-row">
+          <input id="input-code" type="text" inputmode="numeric" maxlength="8" placeholder="Room code" aria-label="Room code" enterkeyhint="go">
+          <button id="btn-join" class="btn btn-green" type="button">Join</button>
+        </div>
+      </div>
+
+      <details class="howto">
+        <summary>How to play</summary>
+        <ul>
+          <li><b>Draw with your finger</b> anywhere on the screen — your icon turns the way your finger moves, so any shape works: circles, curves, zigzags.</li>
+          <li>Leave your colour to draw a line. Come back to your colour to close the shape: everything inside becomes yours.</li>
+          <li>To knock someone out: close a shape around them, or drive through their line and then get back to your colour to close your shape. They're safe if they get home first.</li>
+          <li>Cut a line while you're standing on your own colour and they're out at once. Your own line is safe to cross, but don't hit the edge.</li>
+          <li>Out? You watch until the round ends. Last one standing, or the biggest land when time runs out, wins.</li>
+          <li>On a computer: drag with the mouse, or arrow keys / WASD (two at once for diagonals).</li>
+        </ul>
+      </details>
+    </div>
+  </section>
+
+  <!-- ══════════ LOBBY ══════════ -->
+  <section id="screen-lobby" class="screen screen-center" aria-label="Lobby">
+    <div class="card lobby">
+      <div class="lobby-head">
+        <div>
+          <span class="eyebrow">Room code</span>
+          <div id="lobby-code" class="room-code">----</div>
+        </div>
+        <button id="btn-invite" class="btn btn-ghost btn-sm" type="button">Copy invite link</button>
+      </div>
+
+      <div class="section">
+        <div class="eyebrow">Your look</div>
+        <div class="look">
+          <canvas id="look-preview" class="look-preview" aria-hidden="true"></canvas>
+          <div class="look-pickers">
+            <div id="icon-grid" class="icon-grid" role="radiogroup" aria-label="Icon"></div>
+            <div id="color-grid" class="color-grid" role="radiogroup" aria-label="Colour"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="eyebrow">Players <span id="lobby-count"></span></div>
+        <ul id="lobby-players" class="players"></ul>
+      </div>
+
+      <div id="lobby-host" class="section host-panel" hidden>
+        <div class="eyebrow">Field</div>
+        <div id="field-options" class="field-grid" role="radiogroup" aria-label="Field"></div>
+        <div class="setting">
+          <span>Round length</span>
+          <div id="round-options" class="segmented" role="radiogroup" aria-label="Round length"></div>
+          <p id="round-hint" class="round-hint" hidden>No time limit: the last one standing wins.</p>
+        </div>
+        <div class="row">
+          <button id="btn-bot" class="btn btn-ghost" type="button">+ Add bot</button>
+          <button id="btn-start" class="btn btn-green btn-grow" type="button">Start round</button>
+        </div>
+        <button id="btn-switch" class="btn btn-ghost" type="button">🕵️ Switch to Impostor</button>
+      </div>
+      <div id="lobby-wait" class="section center" hidden>
+        <p id="lobby-settings" class="muted"></p>
+        <p class="muted">Waiting for the host to start…</p>
+      </div>
+
+      <button id="btn-leave" class="btn btn-link" type="button">Leave room</button>
+    </div>
+  </section>
+
+  <!-- ══════════ GAME ══════════ -->
+  <section id="screen-game" class="screen game" aria-label="Game">
+    <header class="hud">
+      <div class="hud-left">
+        <button id="btn-quit" class="icon-btn" type="button" aria-label="Leave room">✕</button>
+        <div id="hud-timer" class="timer">0:00</div>
+      </div>
+      <div id="feed" class="feed" aria-live="polite"></div>
+      <div class="hud-right">
+        <div id="hud-me" class="me-score"><span id="hud-percent">0%</span><small id="hud-rank"></small></div>
+        <button id="btn-mute" class="icon-btn" type="button" aria-label="Mute sound">🔊</button>
+      </div>
+    </header>
+
+    <div id="stage" class="stage">
+      <canvas id="arena"></canvas>
+      <ol id="leaderboard" class="leaderboard" aria-label="Leaderboard"></ol>
+      <canvas id="minimap" class="minimap" aria-hidden="true"></canvas>
+      <div id="overlay-countdown" class="overlay countdown" hidden>
+        <div class="countdown-box"><span id="countdown-num">3</span><p id="countdown-hint" class="countdown-hint"></p></div>
+      </div>
+      <div id="overlay-dead" class="overlay dead" hidden>
+        <div class="dead-card"><div id="dead-title">You're out!</div><div id="dead-sub" class="muted">Back in 3…</div></div>
+      </div>
+      <div id="overlay-waiting" class="overlay dead" hidden>
+        <div class="dead-card"><div>Watching</div><div class="muted">You'll play from the next round.</div></div>
+      </div>
+    </div>
+
+    <div id="overlay-results" class="results" hidden>
+      <div class="card results-card">
+        <div id="results-title" class="results-title">Round over</div>
+        <ol id="results-list" class="results-list"></ol>
+        <div id="results-host" class="row" hidden>
+          <button id="btn-lobby" class="btn btn-ghost" type="button">Lobby</button>
+          <button id="btn-again" class="btn btn-green btn-grow" type="button">Play again</button>
+        </div>
+        <p id="results-wait" class="muted center" hidden>Waiting for the host…</p>
+      </div>
+    </div>
+  </section>
+
+  <div id="touch-ring" class="touch-ring" aria-hidden="true" hidden><span id="touch-arrow" class="touch-arrow"></span></div>
+  <div id="toasts" class="toasts" aria-live="assertive"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="js/main.js"></script>
+  <noscript><div class="noscript">Color Grab needs JavaScript.</div></noscript>
+</body>
+</html>
